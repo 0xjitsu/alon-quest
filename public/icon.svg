@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Alon Quest">
+  <rect width="64" height="64" rx="16" fill="#0b1f3a"/>
+  <path d="M6 40c8-8 14-8 22 0s14 8 22 0 10-6 14-2v18H6z" fill="#1a6f8a"/>
+  <path d="M6 46c8-6 14-6 22 0s14 6 22 0 10-4 14-1v13H6z" fill="#7dbaa6"/>
+  <circle cx="46" cy="16" r="6" fill="#f3e6cf"/>
+</svg>
