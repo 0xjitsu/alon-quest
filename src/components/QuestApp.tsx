@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { CoastArt, SeaScene } from "./CoastArt";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { initialQuest, reduceQuest } from "../lib/quest-state";
+import { CoastArt, CoastMap, SeaScene } from "./CoastArt";
 import { EvidenceStage } from "./EvidenceStage";
 import { categoryLabel, confidenceLabel, copy, lifeLabel, localized, type Lang } from "../lib/i18n";
 import { idbDelete, idbGet, idbSet } from "../lib/idb";
 import { knowledgePack } from "../lib/knowledge";
 import { assertClientVideo, preparePhoto } from "../lib/prepare-media";
+import { fromBriefExtraction } from "../lib/brief-map";
 import type { Extraction, Observation, Synthesis } from "../lib/schema";
 
 type Screen = "home" | "safety" | "capture" | "evidence" | "quest" | "live" | "map" | "restore" | "report" | "compare";
@@ -60,6 +62,7 @@ export function QuestApp() {
   const recorderRef = useRef<MediaRecorder | null>(null);
   const liveStop = useRef<(() => Promise<void>) | null>(null);
   const text = copy[lang];
+  const [modelState, dispatch] = useReducer(reduceQuest, false, initialQuest);
 
   useEffect(() => {
     document.documentElement.lang = lang === "fil" ? "fil" : "en";
@@ -75,7 +78,10 @@ export function QuestApp() {
       setRestorationId(saved.restorationId);
       setSample(Boolean(saved.sample));
     }).catch(() => undefined);
-    fetch("/api/health").then((res) => res.json()).then((data) => setPreview(!data.geminiConfigured)).catch(() => undefined);
+    fetch("/api/health").then((res) => res.json()).then((data) => {
+      setPreview(!data.geminiConfigured);
+      dispatch({ type: "preview", preview: !data.geminiConfigured });
+    }).catch(() => undefined);
     const retry = () => { void flushQueue(); };
     window.addEventListener("online", retry);
     return () => window.removeEventListener("online", retry);
@@ -109,14 +115,6 @@ export function QuestApp() {
   }
 
   async function loadSample() {
-    const [video, voice] = await Promise.all([
-      fetch("/samples/sample-expedition.mp4").then((res) => res.blob()),
-      fetch("/samples/filipino-voice.mp3").then((res) => res.blob()),
-    ]);
-    setFiles([
-      new File([video], "sample-expedition.mp4", { type: "video/mp4" }),
-      new File([voice], "filipino-voice.mp3", { type: "audio/mpeg" }),
-    ]);
     setNote(lang === "fil" ? "Sample: damong-dagat at pawikan sa pampang." : "Sample expedition with seagrass and a turtle on the shore.");
     setMunicipality("Romblon");
   }
@@ -124,14 +122,14 @@ export function QuestApp() {
   async function addFiles(next: File[], kind: "image" | "video" | "audio") {
     setError("");
     try {
-      const prepared: File[] = [];
-      for (const file of next) {
+      const prepared = await Promise.all(next.map(async (file) => {
         if (kind === "video") await assertClientVideo(file);
-        prepared.push(kind === "image" ? await preparePhoto(file) : file);
-      }
+        return kind === "image" ? preparePhoto(file) : file;
+      }));
       setFiles((current) => {
         const kept = current.filter((file) => !file.type.startsWith(`${kind}/`));
-        return kind === "image" ? [...prepared.slice(0, 3), ...kept] : [...kept, prepared[0]];
+        const first = prepared[0];
+        return kind === "image" ? [...prepared.slice(0, 3), ...kept] : first ? [...kept, first] : kept;
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : text.needMedia);
@@ -166,37 +164,56 @@ export function QuestApp() {
     setBusy(true);
     setError("");
     try {
+      const useSample = queued?.sample ?? sample;
       let media = outgoing;
-      if ((queued?.sample ?? sample) && media.length === 0) {
-        const [video, voice] = await Promise.all([
-          fetch("/samples/sample-expedition.mp4").then((res) => res.blob()),
-          fetch("/samples/filipino-voice.mp3").then((res) => res.blob()),
-        ]);
-        media = [
-          new File([video], "sample-expedition.mp4", { type: "video/mp4" }),
-          new File([voice], "filipino-voice.mp3", { type: "audio/mpeg" }),
-        ];
-        setFiles(media);
-      }
-      if (media.length === 0) throw new Error(text.needMedia);
-      const form = new FormData();
-      media.forEach((file) => form.append("media", file));
-      form.set("language", queued?.language ?? lang);
-      form.set("note", queued?.note ?? note);
-      form.set("municipality", queued?.municipality ?? municipality);
-      form.set("sample", (queued?.sample ?? sample) ? "1" : "0");
-      const response = await fetch("/api/analyze", { method: "POST", body: form });
+      if (media.length === 0 && !useSample) throw new Error(text.needMedia);
+      performance.mark("alon-analyze-start");
+      const response = useSample && media.length === 0
+        ? await fetch("/api/analyze", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              sample: true,
+              language: queued?.language ?? lang,
+              note: queued?.note ?? note,
+              municipality: queued?.municipality ?? municipality,
+            }),
+          })
+        : await fetch("/api/analyze", {
+            method: "POST",
+            body: (() => {
+              const form = new FormData();
+              media.forEach((file) => form.append("media", file));
+              form.set("language", queued?.language ?? lang);
+              form.set("note", queued?.note ?? note);
+              form.set("municipality", queued?.municipality ?? municipality);
+              form.set("sample", useSample ? "1" : "0");
+              return form;
+            })(),
+          });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Analysis failed");
+      performance.mark("alon-analyze-end");
+      performance.measure("alon-analyze", "alon-analyze-start", "alon-analyze-end");
       await idbDelete("queued").catch(() => undefined);
       setPreview(Boolean(data.preview));
       setModel(data.model ?? null);
-      setExtraction(data.extraction);
-      const nextCards = (data.extraction.observations as Observation[]).map((obs) => ({ ...obs, status: "pending" as const }));
+      const extraction = fromBriefExtraction(data.extraction, Math.max(media.length, 1), media.map(() => null));
+      setExtraction(extraction);
+      const nextCards = extraction.observations.map((obs) => ({ ...obs, status: "pending" as const }));
       setCards(nextCards);
       setQuestPick(null);
       setNotice("");
-      setScreen(previousCards.length && !(queued?.sample ?? sample) ? "compare" : "evidence");
+      const compare = previousCards.length > 0 && !(queued?.sample ?? sample);
+      setScreen(compare ? "compare" : "evidence");
+      dispatch({
+        type: "analyze-ready",
+        extraction,
+        preview: Boolean(data.preview),
+        model: data.model ?? null,
+        cards: nextCards,
+        compare,
+      });
       await persist({ cards: nextCards, sample: queued?.sample ?? sample });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Analysis failed";
@@ -403,11 +420,14 @@ export function QuestApp() {
   }
 
   function mediaFor(index: number) {
+    if (sample && files.length === 0) {
+      return { url: "/samples/sample-expedition.mp4", kind: "video" as const };
+    }
     const file = files[index] ?? files[0];
     const url = previewUrls[index] ?? previewUrls[0];
     if (!file || !url) return null;
     const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "image";
-    return { file, url, kind } as const;
+    return { url, kind } as const;
   }
 
   const place = municipality === "other" ? text.otherPlace : municipality || text.placeUnknown;
@@ -495,7 +515,7 @@ export function QuestApp() {
               {previewUrls.map((url, index) => {
                 const media = mediaFor(index);
                 if (!media) return null;
-                return <EvidenceStage key={url} url={url} kind={media.kind} label={media.file.name} />;
+                return <EvidenceStage key={url} url={url} kind={media.kind} label={text.sampleChip} />;
               })}
             </div>
             {!sample && files.length === 0 ? <p className="muted">{text.needMedia}</p> : null}
@@ -620,7 +640,7 @@ export function QuestApp() {
         {screen === "map" ? (
           <section>
             <div className="split">
-              <CoastArt />
+              <CoastMap />
               <div className="panel">
                 <h2>{text.map}</h2>
                 <ol>{confirmed.map((card) => <li key={card.id}>{localized(lang, card.label, card.labelFil)} · {place}</li>)}</ol>

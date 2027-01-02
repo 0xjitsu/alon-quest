@@ -58,6 +58,7 @@ export function mp4DurationSeconds(bytes: Uint8Array): number | null {
 function readVint(bytes: Uint8Array, offset: number): { value: number; length: number } | null {
   if (offset >= bytes.length) return null;
   const first = bytes[offset];
+  if (first == null) return null;
   let length = 1;
   let mask = 0x80;
   while (length <= 8 && (first & mask) === 0) {
@@ -66,7 +67,7 @@ function readVint(bytes: Uint8Array, offset: number): { value: number; length: n
   }
   if (length > 8 || offset + length > bytes.length) return null;
   let value = first & (mask - 1);
-  for (let i = 1; i < length; i++) value = value * 256 + bytes[offset + i];
+  for (let i = 1; i < length; i++) value = value * 256 + (bytes[offset + i] ?? 0);
   return { value, length };
 }
 

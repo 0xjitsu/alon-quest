@@ -30,7 +30,7 @@ export async function consumeLimit(sessionId: string, kind: LimitKind): Promise<
 export function readSessionId(request: Request): string {
   const cookie = request.headers.get("cookie") ?? "";
   const match = cookie.match(/(?:^|;\s*)alon_sid=([a-zA-Z0-9_-]{8,80})/);
-  if (match) return match[1];
+  if (match?.[1]) return match[1];
   return "";
 }
 

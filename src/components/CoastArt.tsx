@@ -1,4 +1,12 @@
+import dynamic from "next/dynamic";
+
+const CoastPbr = dynamic(() => import("./CoastPbr").then((mod) => mod.CoastPbr), { ssr: false });
+
 export function CoastArt() {
+  return <CoastPbr />;
+}
+
+export function CoastMap() {
   return (
     <svg className="map" viewBox="0 0 360 220" role="img" aria-label="Illustrated Philippine coast">
       <rect width="360" height="220" fill="#0e2a40" />
@@ -21,16 +29,8 @@ export function CoastArt() {
 
 export function SeaScene({ restored }: { restored: boolean }) {
   return (
-    <div className="scene" aria-hidden="true">
-      <svg viewBox="0 0 360 220" width="100%" height="100%">
-        <rect width="360" height="220" fill={restored ? "#1a7f86" : "#145066"} />
-        <path d="M0 40 C80 20, 140 60, 220 36 S320 20, 360 44 V0 H0 Z" fill="#7dbaa6" opacity="0.35" />
-        <path d="M30 170 q20-50 40 0" fill="#2f8f62" />
-        <path d="M80 176 q16-40 34 0" fill="#3aa36f" />
-        <path d="M250 168 c10-24 28-24 36 0" fill="#e08a74" />
-        <circle cx="180" cy="120" r="10" fill="#f3e6cf" opacity="0.8" />
-        {restored ? <path d="M120 150 q18-28 36 0" fill="#8fd0b5" /> : null}
-      </svg>
+    <div className="scene">
+      <CoastPbr restored={restored} />
     </div>
   );
 }

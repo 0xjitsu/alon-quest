@@ -11,7 +11,7 @@ describe("photo cleaning", () => {
     }).jpeg().withMetadata({ orientation: 6 }).toBuffer();
     const cleaned = await cleanPhoto(input);
     const meta = await sharp(cleaned).metadata();
-    expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(1600);
+    expect(Math.max(meta.width ?? 0, meta.height ?? 0)).toBeLessThanOrEqual(720);
     expect(meta.orientation).toBeUndefined();
     expect(meta.exif).toBeUndefined();
   });
@@ -20,7 +20,7 @@ describe("photo cleaning", () => {
 describe("preview copy", () => {
   it("includes Filipino card and quest text", () => {
     const extraction = mockExtraction(true);
-    expect(extraction.observations[0].labelFil).toMatch(/Damong-dagat/);
+    expect(extraction.observations[0]?.labelFil).toMatch(/Damong-dagat/);
     expect(extraction.quest.choicesFil?.length).toBe(3);
     expect(extraction.safetyFlagsFil?.length).toBeGreaterThan(0);
   });
