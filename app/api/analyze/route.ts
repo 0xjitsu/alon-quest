@@ -49,7 +49,7 @@ export async function POST(request: Request) {
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : "Analysis failed";
-    const status = /Add a photo|Unsupported|larger|up to|at most|one video|one voice/i.test(message) ? 400 : 502;
+    const status = /Add a photo|Unsupported|larger|up to|at most|one video|one voice|30 seconds|video length/i.test(message) ? 400 : 502;
     return jsonWithSession({ error: message }, status, session.setCookie);
   }
 }

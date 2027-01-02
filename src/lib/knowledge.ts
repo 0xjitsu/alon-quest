@@ -60,12 +60,14 @@ export const knowledgePack = {
     {
       id: "syn-1",
       label: "SYNTHETIC training note: scattered seagrass blades",
+      labelFil: "SYNTHETIC na tala: kalat-kalat na damong-dagat",
       place: "Sample bay, not a real report",
       note: "Training-only observation used so the game can show how clues are compared. Not a community report.",
     },
     {
       id: "syn-2",
       label: "SYNTHETIC training note: plastic fragment on wrack line",
+      labelFil: "SYNTHETIC na tala: piraso ng plastik sa linya ng basura",
       place: "Sample bay, not a real report",
       note: "Training-only observation. Not evidence from Romblon or any real beach.",
     },

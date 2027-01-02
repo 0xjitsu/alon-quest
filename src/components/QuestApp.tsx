@@ -2,12 +2,14 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CoastArt, SeaScene } from "./CoastArt";
-import { copy, type Lang } from "../lib/i18n";
-import { idbGet, idbSet } from "../lib/idb";
+import { EvidenceStage } from "./EvidenceStage";
+import { categoryLabel, confidenceLabel, copy, lifeLabel, localized, type Lang } from "../lib/i18n";
+import { idbDelete, idbGet, idbSet } from "../lib/idb";
 import { knowledgePack } from "../lib/knowledge";
+import { assertClientVideo, preparePhoto } from "../lib/prepare-media";
 import type { Extraction, Observation, Synthesis } from "../lib/schema";
 
-type Screen = "home" | "safety" | "capture" | "evidence" | "quest" | "live" | "map" | "restore" | "report";
+type Screen = "home" | "safety" | "capture" | "evidence" | "quest" | "live" | "map" | "restore" | "report" | "compare";
 type Card = Observation & { status: "pending" | "confirmed" | "removed" };
 
 type SavedLog = {
@@ -15,12 +17,21 @@ type SavedLog = {
   cards: Card[];
   synthesis: Synthesis | null;
   restorationId: string | null;
+  sample: boolean;
 };
 
-const MUNICIPALITIES = ["", "Romblon", "Magdiwang", "San Fernando", "Cajidiocan", "Other municipality"];
+type QueuedFile = { name: string; type: string; blob: Blob };
+type Queued = {
+  language: Lang;
+  note: string;
+  municipality: string;
+  sample: boolean;
+  files: QueuedFile[];
+};
+
+const MUNICIPALITIES = ["", "Romblon", "Magdiwang", "San Fernando", "Cajidiocan", "other"];
 
 export function QuestApp() {
-  const t = (lang: Lang) => copy[lang];
   const [lang, setLang] = useState<Lang>("en");
   const [screen, setScreen] = useState<Screen>("home");
   const [sample, setSample] = useState(false);
@@ -30,22 +41,29 @@ export function QuestApp() {
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState(false);
   const [model, setModel] = useState<string | null>(null);
   const [extraction, setExtraction] = useState<Extraction | null>(null);
   const [cards, setCards] = useState<Card[]>([]);
-  const [questDone, setQuestDone] = useState(false);
+  const [previousCards, setPreviousCards] = useState<Card[]>([]);
   const [questPick, setQuestPick] = useState<number | null>(null);
   const [synthesis, setSynthesis] = useState<Synthesis | null>(null);
   const [restorationId, setRestorationId] = useState<string | null>(null);
   const [liveCaption, setLiveCaption] = useState("");
   const [liveFallback, setLiveFallback] = useState("");
+  const [proposed, setProposed] = useState<Card | null>(null);
   const [shareMsg, setShareMsg] = useState("");
+  const [recording, setRecording] = useState<"audio" | "video" | null>(null);
+  const [liveActive, setLiveActive] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const mediaRecorder = useRef<MediaRecorder | null>(null);
-  const chunks = useRef<Blob[]>([]);
+  const recorderRef = useRef<MediaRecorder | null>(null);
   const liveStop = useRef<(() => Promise<void>) | null>(null);
-  const text = t(lang);
+  const text = copy[lang];
+
+  useEffect(() => {
+    document.documentElement.lang = lang === "fil" ? "fil" : "en";
+  }, [lang]);
 
   useEffect(() => {
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => undefined);
@@ -55,8 +73,12 @@ export function QuestApp() {
       setCards(saved.cards);
       setSynthesis(saved.synthesis);
       setRestorationId(saved.restorationId);
+      setSample(Boolean(saved.sample));
     }).catch(() => undefined);
     fetch("/api/health").then((res) => res.json()).then((data) => setPreview(!data.geminiConfigured)).catch(() => undefined);
+    const retry = () => { void flushQueue(); };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
   }, []);
 
   useEffect(() => {
@@ -68,19 +90,21 @@ export function QuestApp() {
   const confirmed = useMemo(() => cards.filter((card) => card.status === "confirmed"), [cards]);
 
   async function persist(next: Partial<SavedLog> = {}) {
-    const payload: SavedLog = {
+    await idbSet("current", {
       municipality,
       cards,
       synthesis,
       restorationId,
+      sample,
       ...next,
-    };
-    await idbSet("current", payload).catch(() => undefined);
+    }).catch(() => undefined);
   }
 
   function begin(isSample: boolean) {
     setSample(isSample);
     setError("");
+    setNotice("");
+    if (!isSample && confirmed.length) setPreviousCards(confirmed);
     setScreen("safety");
   }
 
@@ -97,37 +121,91 @@ export function QuestApp() {
     setMunicipality("Romblon");
   }
 
-  async function analyze() {
+  async function addFiles(next: File[], kind: "image" | "video" | "audio") {
+    setError("");
+    try {
+      const prepared: File[] = [];
+      for (const file of next) {
+        if (kind === "video") await assertClientVideo(file);
+        prepared.push(kind === "image" ? await preparePhoto(file) : file);
+      }
+      setFiles((current) => {
+        const kept = current.filter((file) => !file.type.startsWith(`${kind}/`));
+        return kind === "image" ? [...prepared.slice(0, 3), ...kept] : [...kept, prepared[0]];
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : text.needMedia);
+    }
+  }
+
+  async function queueCurrent() {
+    const queued: Queued = {
+      language: lang,
+      note,
+      municipality,
+      sample,
+      files: files.map((file) => ({ name: file.name, type: file.type, blob: file })),
+    };
+    await idbSet("queued", queued);
+    setNotice(navigator.onLine ? text.queued : text.offline);
+  }
+
+  async function flushQueue() {
+    const queued = await idbGet<Queued>("queued");
+    if (!queued || !navigator.onLine) return;
+    const restored = queued.files.map((file) => new File([file.blob], file.name, { type: file.type }));
+    setFiles(restored);
+    setNote(queued.note);
+    setMunicipality(queued.municipality);
+    setSample(queued.sample);
+    setLang(queued.language);
+    await analyze(restored, queued);
+  }
+
+  async function analyze(outgoing = files, queued?: Queued) {
     setBusy(true);
     setError("");
     try {
-      if (sample && files.length === 0) await loadSample();
-      const form = new FormData();
-      const outgoing = sample && files.length === 0 ? [] : files;
-      if (sample && outgoing.length === 0) {
-        const video = await fetch("/samples/sample-expedition.mp4").then((res) => res.blob());
-        form.append("media", new File([video], "sample-expedition.mp4", { type: "video/mp4" }));
-      } else {
-        outgoing.forEach((file) => form.append("media", file));
+      let media = outgoing;
+      if ((queued?.sample ?? sample) && media.length === 0) {
+        const [video, voice] = await Promise.all([
+          fetch("/samples/sample-expedition.mp4").then((res) => res.blob()),
+          fetch("/samples/filipino-voice.mp3").then((res) => res.blob()),
+        ]);
+        media = [
+          new File([video], "sample-expedition.mp4", { type: "video/mp4" }),
+          new File([voice], "filipino-voice.mp3", { type: "audio/mpeg" }),
+        ];
+        setFiles(media);
       }
-      form.set("language", lang);
-      form.set("note", note);
-      form.set("municipality", municipality);
-      form.set("sample", sample ? "1" : "0");
+      if (media.length === 0) throw new Error(text.needMedia);
+      const form = new FormData();
+      media.forEach((file) => form.append("media", file));
+      form.set("language", queued?.language ?? lang);
+      form.set("note", queued?.note ?? note);
+      form.set("municipality", queued?.municipality ?? municipality);
+      form.set("sample", (queued?.sample ?? sample) ? "1" : "0");
       const response = await fetch("/api/analyze", { method: "POST", body: form });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Analysis failed");
+      await idbDelete("queued").catch(() => undefined);
       setPreview(Boolean(data.preview));
       setModel(data.model ?? null);
       setExtraction(data.extraction);
-      setCards((data.extraction.observations as Observation[]).map((obs) => ({ ...obs, status: "pending" })));
-      setQuestDone(false);
+      const nextCards = (data.extraction.observations as Observation[]).map((obs) => ({ ...obs, status: "pending" as const }));
+      setCards(nextCards);
       setQuestPick(null);
-      setScreen("evidence");
+      setNotice("");
+      setScreen(previousCards.length && !(queued?.sample ?? sample) ? "compare" : "evidence");
+      await persist({ cards: nextCards, sample: queued?.sample ?? sample });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Analysis failed";
-      setError(message);
-      await idbSet("queued", { note, municipality, at: Date.now() }).catch(() => undefined);
+      if (!navigator.onLine || /fetch|network|offline/i.test(message)) {
+        await queueCurrent();
+        setError(text.offline);
+      } else {
+        setError(message);
+      }
     } finally {
       setBusy(false);
     }
@@ -179,6 +257,10 @@ export function QuestApp() {
   }
 
   async function share() {
+    if (sample) {
+      setShareMsg(text.sampleShare);
+      return;
+    }
     const response = await fetch("/api/community", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -210,11 +292,14 @@ export function QuestApp() {
   async function startLive() {
     setLiveFallback("");
     setLiveCaption("");
+    setProposed(null);
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: true });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
+        setLiveActive(true);
       }
       const response = await fetch("/api/live-session", {
         method: "POST",
@@ -225,6 +310,8 @@ export function QuestApp() {
       if (data.fallback) {
         setLiveFallback(data.reason || text.liveFallback);
         stream.getTracks().forEach((track) => track.stop());
+        if (videoRef.current) videoRef.current.srcObject = null;
+        setLiveActive(false);
         return;
       }
       const { GoogleGenAI, InteractionWebRTCTransport } = await import("@google/genai");
@@ -239,16 +326,11 @@ export function QuestApp() {
         },
         { timeout_ms: 30000 },
       );
-      const timer = window.setTimeout(() => {
-        void stopLive();
-      }, 180000);
+      const active = stream;
+      const timer = window.setTimeout(() => { void stopLive(); }, 180000);
       liveStop.current = async () => {
         window.clearTimeout(timer);
-        try {
-          await session.complete();
-        } finally {
-          stream.getTracks().forEach((track) => track.stop());
-        }
+        try { await session.complete(); } finally { active.getTracks().forEach((track) => track.stop()); }
       };
       void (async () => {
         const parts = new Map<string, string[]>();
@@ -258,13 +340,33 @@ export function QuestApp() {
             parts.get(event.transcript_id)?.push(event.text);
             setLiveCaption([...parts.values()].map((item) => item.join("")).join(" "));
           }
-          if (event.event_type === "function_call" && "name" in event) {
-            setLiveCaption((current) => `${current} Proposed card: ${JSON.stringify(event)}. Confirm it before saving.`);
+          if (event.event_type === "function_call" && "name" in event && event.name === "propose_evidence_card") {
+            const args = ("arguments" in event ? event.arguments : {}) as { label?: string; description?: string; category?: string };
+            setProposed({
+              id: `live-${Date.now()}`,
+              category: "other",
+              label: args.label || "Proposed clue",
+              description: args.description || "",
+              confidence: "low",
+              lifeState: "unknown",
+              seen: args.description || "",
+              said: "",
+              inferred: "",
+              labelFil: "",
+              descriptionFil: "",
+              seenFil: "",
+              saidFil: "",
+              inferredFil: "",
+              evidence: [],
+              status: "pending",
+            });
           }
         }
       })();
-    } catch (err) {
-      setLiveFallback(err instanceof Error ? err.message : text.liveFallback);
+    } catch {
+      stream?.getTracks().forEach((track) => track.stop());
+      setLiveActive(false);
+      setLiveFallback(text.liveFallback);
     }
   }
 
@@ -273,27 +375,46 @@ export function QuestApp() {
     liveStop.current = null;
     const media = videoRef.current?.srcObject;
     if (media instanceof MediaStream) media.getTracks().forEach((track) => track.stop());
+    if (videoRef.current) videoRef.current.srcObject = null;
+    setLiveActive(false);
   }
 
-  async function recordVoice() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    chunks.current = [];
+  async function record(kind: "audio" | "video") {
+    const stream = await navigator.mediaDevices.getUserMedia(kind === "video" ? { video: { facingMode: "environment" }, audio: true } : { audio: true });
+    const chunks: Blob[] = [];
     const recorder = new MediaRecorder(stream);
-    mediaRecorder.current = recorder;
-    recorder.ondataavailable = (event) => chunks.current.push(event.data);
+    recorderRef.current = recorder;
+    recorder.ondataavailable = (event) => chunks.push(event.data);
     recorder.onstop = () => {
-      const blob = new Blob(chunks.current, { type: recorder.mimeType || "audio/webm" });
-      setFiles((current) => [...current.filter((file) => !file.type.startsWith("audio/")), new File([blob], "voice.webm", { type: blob.type })]);
+      const type = recorder.mimeType || (kind === "video" ? "video/webm" : "audio/webm");
+      const blob = new Blob(chunks, { type });
+      const file = new File([blob], kind === "video" ? "clip.webm" : "voice.webm", { type });
+      void addFiles([file], kind);
       stream.getTracks().forEach((track) => track.stop());
+      setRecording(null);
     };
     recorder.start();
-    window.setTimeout(() => recorder.state === "recording" && recorder.stop(), 20000);
+    setRecording(kind);
+    window.setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, kind === "video" ? 30000 : 20000);
   }
 
-  const activeMedia = files[0];
+  function stopRecord() {
+    if (recorderRef.current?.state === "recording") recorderRef.current.stop();
+  }
+
+  function mediaFor(index: number) {
+    const file = files[index] ?? files[0];
+    const url = previewUrls[index] ?? previewUrls[0];
+    if (!file || !url) return null;
+    const kind = file.type.startsWith("video/") ? "video" : file.type.startsWith("audio/") ? "audio" : "image";
+    return { file, url, kind } as const;
+  }
+
+  const place = municipality === "other" ? text.otherPlace : municipality || text.placeUnknown;
 
   return (
     <div className="app">
+      <a className="skip" href="#quest-main">{text.skip}</a>
       <header className="top">
         <div className="brand">
           <small>{text.studio}</small>
@@ -307,238 +428,293 @@ export function QuestApp() {
 
       {preview ? <div className="banner sticky" role="status">{text.preview}</div> : null}
       {error ? <div className="banner" role="alert">{error}</div> : null}
+      {notice ? <div className="banner" role="status">{notice}</div> : null}
 
-      {screen === "home" ? (
-        <section className="hero">
-          <CoastArt />
-          <p>{text.pitch}</p>
-          <p className="muted">{text.privacy}</p>
-          <div className="actions">
-            <button className="primary" type="button" onClick={() => begin(false)}>{text.start}</button>
-            <button className="ghost" type="button" onClick={() => begin(true)}>{text.sample}</button>
-          </div>
-          <p>{text.sampleNote}</p>
-        </section>
-      ) : null}
+      <main id="quest-main">
+        {screen === "home" ? (
+          <section className="hero">
+            <CoastArt />
+            <div>
+              <p>{text.pitch}</p>
+              <p className="muted">{text.privacy}</p>
+              <div className="actions">
+                <button className="primary" type="button" onClick={() => begin(false)}>{text.start}</button>
+                <button className="ghost" type="button" onClick={() => begin(true)}>{text.sample}</button>
+              </div>
+              <p>{text.sampleNote}</p>
+              <button className="ghost" type="button" onClick={() => void flushQueue()}>{text.retry}</button>
+            </div>
+          </section>
+        ) : null}
 
-      {screen === "safety" ? (
-        <section className="panel">
-          <h2>{text.safetyTitle}</h2>
-          <ul>{text.safety.map((item) => <li key={item}>{item}</li>)}</ul>
-          <button className="primary" type="button" onClick={async () => {
-            if (sample) await loadSample();
-            setScreen("capture");
-          }}>{text.continue}</button>
-        </section>
-      ) : null}
+        {screen === "safety" ? (
+          <section className="panel">
+            <h2>{text.safetyTitle}</h2>
+            <ul>{text.safety.map((item) => <li key={item}>{item}</li>)}</ul>
+            <button className="primary" type="button" onClick={async () => {
+              if (sample) await loadSample();
+              setScreen("capture");
+            }}>{text.continue}</button>
+          </section>
+        ) : null}
 
-      {screen === "capture" ? (
-        <section className="panel">
-          <h2>{sample ? text.sample : text.start}</h2>
-          {sample ? <p className="chip">Sample media, not a field photograph</p> : null}
-          <label htmlFor="municipality">{text.municipality}</label>
-          <select id="municipality" value={municipality} onChange={(event) => setMunicipality(event.target.value)}>
-            {MUNICIPALITIES.map((item) => <option key={item || "none"} value={item}>{item || "—"}</option>)}
-          </select>
-          <label htmlFor="photos">{text.photos}</label>
-          <input id="photos" type="file" accept="image/*" capture="environment" multiple onChange={(event) => {
-            const next = Array.from(event.target.files ?? []).slice(0, 3);
-            setFiles((current) => [...next, ...current.filter((file) => !file.type.startsWith("image/"))]);
-          }} />
-          <label htmlFor="video">{text.video}</label>
-          <input id="video" type="file" accept="video/*" capture="environment" onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) setFiles((current) => [...current.filter((item) => !item.type.startsWith("video/")), file]);
-          }} />
-          <label htmlFor="voice">{text.voice}</label>
-          <input id="voice" type="file" accept="audio/*" onChange={(event) => {
-            const file = event.target.files?.[0];
-            if (file) setFiles((current) => [...current.filter((item) => !item.type.startsWith("audio/")), file]);
-          }} />
-          <button className="ghost" type="button" onClick={() => void recordVoice()}>{text.voice}</button>
-          <label htmlFor="note">{text.note}</label>
-          <textarea id="note" rows={3} value={note} onChange={(event) => setNote(event.target.value)} />
-          <div className="evidence">
-            {previewUrls.map((url, index) => {
-              const file = files[index];
-              if (file?.type.startsWith("video/")) return <video key={url} src={url} controls playsInline />;
-              if (file?.type.startsWith("audio/")) return <audio key={url} src={url} controls />;
-              return <img key={url} src={url} alt="" />;
+        {screen === "capture" ? (
+          <section className="panel">
+            <h2>{sample ? text.sample : text.start}</h2>
+            {sample ? <p className="chip">{text.sampleChip}</p> : null}
+            <label htmlFor="municipality">{text.municipality}</label>
+            <select id="municipality" value={municipality} onChange={(event) => setMunicipality(event.target.value)}>
+              {MUNICIPALITIES.map((item) => (
+                <option key={item || "none"} value={item}>{item === "other" ? text.otherPlace : item || "—"}</option>
+              ))}
+            </select>
+            <label className="file-btn">{text.photos}
+              <input type="file" accept="image/*" capture="environment" multiple onChange={(event) => void addFiles(Array.from(event.target.files ?? []), "image")} />
+            </label>
+            <label className="file-btn">{text.video}
+              <input type="file" accept="video/*" capture="environment" onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void addFiles([file], "video");
+              }} />
+            </label>
+            <button className="ghost" type="button" onClick={() => recording === "video" ? stopRecord() : void record("video")}>
+              {recording === "video" ? text.stopRecord : text.recordVideo}
+            </button>
+            <label className="file-btn">{text.voice}
+              <input type="file" accept="audio/*" onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void addFiles([file], "audio");
+              }} />
+            </label>
+            <button className="ghost" type="button" onClick={() => recording === "audio" ? stopRecord() : void record("audio")}>
+              {recording === "audio" ? text.stopRecord : text.recordVoice}
+            </button>
+            <label htmlFor="note">{text.note}</label>
+            <textarea id="note" rows={3} value={note} onChange={(event) => setNote(event.target.value)} />
+            <div className="evidence">
+              {previewUrls.map((url, index) => {
+                const media = mediaFor(index);
+                if (!media) return null;
+                return <EvidenceStage key={url} url={url} kind={media.kind} label={media.file.name} />;
+              })}
+            </div>
+            {!sample && files.length === 0 ? <p className="muted">{text.needMedia}</p> : null}
+            <button className="primary" type="button" disabled={busy || (!sample && files.length === 0)} onClick={() => void analyze()}>
+              {busy ? "…" : text.analyze}
+            </button>
+          </section>
+        ) : null}
+
+        {screen === "compare" ? (
+          <section className="panel">
+            <h2>{text.compare}</h2>
+            <div className="split">
+              <div>
+                <h3>{text.earlier}</h3>
+                <ul>{previousCards.map((card) => <li key={card.id}>{localized(lang, card.label, card.labelFil)}</li>)}</ul>
+              </div>
+              <div>
+                <h3>{text.later}</h3>
+                <ul>{cards.map((card) => <li key={card.id}>{localized(lang, card.label, card.labelFil)}</li>)}</ul>
+              </div>
+            </div>
+            <button className="primary" type="button" onClick={() => setScreen("evidence")}>{text.quest}</button>
+          </section>
+        ) : null}
+
+        {screen === "evidence" ? (
+          <section>
+            {(lang === "fil" && extraction?.safetyFlagsFil?.length ? extraction.safetyFlagsFil : extraction?.safetyFlags)?.map((flag) => (
+              <p className="banner" key={flag}>{flag}</p>
+            ))}
+            {extraction?.transcript ? <p className="panel">{extraction.transcript}</p> : null}
+            {cards.filter((card) => card.status !== "removed").map((card) => {
+              const media = mediaFor(card.evidence[0]?.mediaIndex ?? 0);
+              return (
+                <article className="card" key={card.id}>
+                  <div className="chips">
+                    <span className="chip">{categoryLabel[lang][card.category]}</span>
+                    <span className="chip">{confidenceLabel[lang][card.confidence]}</span>
+                    <span className="chip">{lifeLabel[lang][card.lifeState]}</span>
+                    {card.status === "confirmed" ? <span className="chip">{text.confirmed}</span> : null}
+                    {preview ? <span className="chip">{text.previewCard}</span> : null}
+                  </div>
+                  <h2>{localized(lang, card.label, card.labelFil)}</h2>
+                  {media ? <EvidenceStage url={media.url} kind={media.kind} evidence={card.evidence[0]} label={localized(lang, card.label, card.labelFil)} /> : null}
+                  <p>{localized(lang, card.description, card.descriptionFil)}</p>
+                  <p><strong>{text.seen}:</strong> {localized(lang, card.seen || "", card.seenFil)}</p>
+                  <p><strong>{text.said}:</strong> {localized(lang, card.said || "", card.saidFil) || "—"}</p>
+                  <p><strong>{text.inferred}:</strong> {localized(lang, card.inferred || "", card.inferredFil)}</p>
+                  {card.evidence[0]?.startSec != null ? <p>{text.jump} {card.evidence[0].startSec}s</p> : null}
+                  <label>
+                    {text.correctLabel}
+                    <input value={lang === "fil" ? (card.labelFil || card.label) : card.label} onChange={(event) => setCards((current) => current.map((item) => item.id === card.id ? { ...item, label: lang === "fil" ? item.label : event.target.value, labelFil: lang === "fil" ? event.target.value : item.labelFil } : item))} />
+                  </label>
+                  <div className="row">
+                    <button className="primary" type="button" onClick={() => {
+                      const next = cards.map((item) => item.id === card.id ? { ...item, status: "confirmed" as const } : item);
+                      setCards(next);
+                      void persist({ cards: next });
+                    }}>{text.confirm}</button>
+                    <button className="ghost" type="button" onClick={() => {
+                      const next = cards.map((item) => item.id === card.id ? { ...item, status: "removed" as const } : item);
+                      setCards(next);
+                      void persist({ cards: next });
+                    }}>{text.remove}</button>
+                  </div>
+                </article>
+              );
             })}
-          </div>
-          <button className="primary" type="button" disabled={busy || (!sample && files.length === 0)} onClick={() => void analyze()}>
-            {busy ? "…" : text.analyze}
-          </button>
-        </section>
-      ) : null}
+            <button className="primary" type="button" onClick={() => setScreen("quest")}>{text.quest}</button>
+          </section>
+        ) : null}
 
-      {screen === "evidence" ? (
-        <section>
-          {extraction?.safetyFlags.map((flag) => <p className="banner" key={flag}>{flag}</p>)}
-          {extraction?.transcript ? <p className="panel">{extraction.transcript}</p> : null}
-          {cards.filter((card) => card.status !== "removed").map((card) => (
-            <article className="card" key={card.id}>
-              <div className="chips">
-                <span className="chip">{card.category}</span>
-                <span className="chip">{card.confidence}</span>
-                <span className="chip">{card.lifeState}</span>
-                {card.status === "confirmed" ? <span className="chip">{text.confirmed}</span> : null}
-                {preview ? <span className="chip">{text.previewCard}</span> : null}
-              </div>
-              <h2>{card.label}</h2>
-              <p>{card.description}</p>
-              <p><strong>{text.seen}:</strong> {card.seen}</p>
-              <p><strong>{text.said}:</strong> {card.said || "—"}</p>
-              <p><strong>{text.inferred}:</strong> {card.inferred}</p>
-              {card.evidence[0]?.startSec != null && activeMedia?.type.startsWith("video/") ? (
-                <button className="ghost" type="button" onClick={() => {
-                  const player = document.querySelector("video");
-                  if (player) player.currentTime = card.evidence[0].startSec ?? 0;
-                }}>Jump to {card.evidence[0].startSec}s</button>
-              ) : null}
-              <label>
-                Correct the label
-                <input value={card.label} onChange={(event) => setCards((current) => current.map((item) => item.id === card.id ? { ...item, label: event.target.value } : item))} />
-              </label>
-              <div className="row">
-                <button className="primary" type="button" onClick={() => setCards((current) => current.map((item) => item.id === card.id ? { ...item, status: "confirmed" } : item))}>{text.confirm}</button>
-                <button className="ghost" type="button" onClick={() => setCards((current) => current.map((item) => item.id === card.id ? { ...item, status: "removed" } : item))}>{text.remove}</button>
-              </div>
-            </article>
-          ))}
-          {previewUrls[0] && files[0]?.type.startsWith("video/") ? <video className="preview-media" src={previewUrls[0]} controls playsInline /> : null}
-          <button className="primary" type="button" onClick={() => setScreen("quest")}>{text.quest}</button>
-        </section>
-      ) : null}
-
-      {screen === "quest" && extraction ? (
-        <section className="panel">
-          <h2>{text.quest}</h2>
-          <p>{lang === "fil" && extraction.quest.questionFil ? extraction.quest.questionFil : extraction.quest.question}</p>
-          <div className="actions">
-            {(extraction.quest.choices ?? []).map((choice, index) => (
-              <button key={choice} className={questPick === index ? "primary" : "ghost"} type="button" onClick={() => setQuestPick(index)}>{choice}</button>
-            ))}
-          </div>
-          {questPick != null ? (
-            <p role="status">
-              {questPick === extraction.quest.answerIndex ? text.correct : text.incorrect}{" "}
-              {lang === "fil" && extraction.quest.explanationFil ? extraction.quest.explanationFil : extraction.quest.explanation}
-            </p>
-          ) : null}
-          <button className="ghost" type="button" onClick={() => setScreen("live")}>{text.live}</button>
-          <button className="primary" type="button" disabled={confirmed.length === 0 || busy} onClick={() => { setQuestDone(true); void connectClues(); }}>
-            {text.map}
-          </button>
-          {questDone ? <p className="sr">Quest complete</p> : null}
-        </section>
-      ) : null}
-
-      {screen === "live" ? (
-        <section className="panel">
-          <h2>{text.live}</h2>
-          <video ref={videoRef} className="preview-media" playsInline muted />
-          <p aria-live="polite">{liveCaption || "Captions appear here."}</p>
-          {liveFallback ? <p className="banner">{liveFallback}</p> : null}
-          <div className="row">
-            <button className="primary" type="button" onClick={() => void startLive()}>{text.liveStart}</button>
-            <button className="ghost" type="button" onClick={() => void stopLive()}>Stop</button>
-          </div>
-          <button className="ghost" type="button" onClick={() => setScreen("quest")}>{text.quest}</button>
-        </section>
-      ) : null}
-
-      {screen === "map" ? (
-        <section>
-          <CoastArt />
-          <div className="panel">
-            <h2>{text.map}</h2>
-            <ol>
-              {confirmed.map((card) => <li key={card.id}>{card.label} · {municipality || "place not given"}</li>)}
-            </ol>
-            {knowledgePack.syntheticObservations.map((item) => (
-              <p className="chip" key={item.id}>{text.synthetic}</p>
-            ))}
-          </div>
-          {synthesis?.hypotheses.map((hypothesis) => (
-            <article className="card" key={hypothesis.title}>
-              <h3>{lang === "fil" && hypothesis.titleFil ? hypothesis.titleFil : hypothesis.title}</h3>
-              <p>{lang === "fil" && hypothesis.summaryFil ? hypothesis.summaryFil : hypothesis.summary}</p>
-              <p><strong>{text.support}:</strong> {hypothesis.supporting.join(" ")}</p>
-              <p><strong>{text.against}:</strong> {hypothesis.contradicting.join(" ") || "—"}</p>
-              <p>
-                {hypothesis.sourceIds.map((id) => {
-                  const source = knowledgePack.sources.find((item) => item.id === id);
-                  return source ? <a key={id} href={source.url} target="_blank" rel="noreferrer">{source.publisher}: {source.title}</a> : null;
-                })}
-              </p>
-              {preview ? <p className="chip">{text.previewCard}</p> : null}
-            </article>
-          ))}
-          {synthesis ? <p className="panel">{lang === "fil" && synthesis.nextObservationFil ? synthesis.nextObservationFil : synthesis.nextObservation}</p> : null}
-          <button className="primary" type="button" onClick={() => setScreen("restore")}>{text.restore}</button>
-        </section>
-      ) : null}
-
-      {screen === "restore" ? (
-        <section>
-          <SeaScene restored={Boolean(restorationId)} />
-          <div className="panel">
-            <h2>{text.restore}</h2>
-            <p>{text.drag}</p>
+        {screen === "quest" && extraction ? (
+          <section className="panel">
+            <h2>{text.quest}</h2>
+            <p>{localized(lang, extraction.quest.question, extraction.quest.questionFil)}</p>
             <div className="actions">
-              {knowledgePack.restoration.map((action) => (
-                <button
-                  key={action.id}
-                  className={restorationId === action.id ? "primary" : "ghost"}
-                  type="button"
-                  draggable
-                  onDragStart={(event) => event.dataTransfer.setData("text/plain", action.id)}
-                  onClick={() => { setRestorationId(action.id); void persist({ restorationId: action.id }); }}
-                >
-                  {lang === "fil" ? action.titleFil : action.title} · {text[action.grade as "proven" | "promising" | "experimental"]}
+              {(extraction.quest.choices ?? []).map((choice, index) => (
+                <button key={choice} className={questPick === index ? "primary" : "ghost"} type="button" onClick={() => setQuestPick(index)}>
+                  {localized(lang, choice, extraction.quest.choicesFil?.[index])}
                 </button>
               ))}
             </div>
-            <div
-              className="drop"
-              onDragOver={(event) => event.preventDefault()}
-              onDrop={(event) => {
-                const id = event.dataTransfer.getData("text/plain");
-                setRestorationId(id);
-                void persist({ restorationId: id });
-              }}
-            />
-            {restorationId ? (
-              <p>{knowledgePack.restoration.find((item) => item.id === restorationId)?.[lang === "fil" ? "whyFil" : "why"]}</p>
+            {questPick != null ? (
+              <p role="status">
+                {questPick === extraction.quest.answerIndex ? text.correct : text.incorrect}{" "}
+                {localized(lang, extraction.quest.explanation, extraction.quest.explanationFil)}
+              </p>
             ) : null}
-          </div>
-          <button className="primary" type="button" onClick={() => setScreen("report")}>{text.export}</button>
-        </section>
-      ) : null}
+            <button className="ghost" type="button" onClick={() => setScreen("live")}>{text.live}</button>
+            <button className="primary" type="button" disabled={confirmed.length === 0 || busy} onClick={() => void connectClues()}>{text.map}</button>
+          </section>
+        ) : null}
 
-      {screen === "report" ? (
-        <section className="panel">
-          <h2>{text.export}</h2>
-          <p>{text.privacy}</p>
-          {model ? <p className="muted">Technical details: answered by {model}</p> : null}
-          <div className="actions">
-            <button className="primary" type="button" onClick={exportCsv}>CSV</button>
-            <button className="ghost" type="button" onClick={exportJson}>JSON</button>
-            <button className="ghost" type="button" onClick={() => window.print()}>{text.print}</button>
-            <button className="ghost" type="button" onClick={() => void share()}>{text.share}</button>
-            <button className="ghost" type="button" onClick={() => void unshare()}>{text.unshare}</button>
-            <button className="ghost" type="button" onClick={() => { setScreen("safety"); setSample(false); }}>{text.revisit}</button>
-          </div>
-          {shareMsg ? <p>{shareMsg}</p> : null}
-          {confirmed.map((card) => (
-            <article className="card" key={card.id}>
-              <h3>{card.label}</h3>
-              <p>{card.description}</p>
-            </article>
-          ))}
-        </section>
-      ) : null}
+        {screen === "live" ? (
+          <section className="panel">
+            <h2>{text.live}</h2>
+            <video ref={videoRef} className="preview-media" playsInline muted hidden={!liveActive} />
+            <p aria-live="polite">{liveCaption || text.captions}</p>
+            {liveFallback ? <p className="banner">{liveFallback}</p> : null}
+            {proposed ? (
+              <article className="card">
+                <p>{text.proposed}</p>
+                <h3>{proposed.label}</h3>
+                <p>{proposed.description}</p>
+                <button className="primary" type="button" onClick={() => {
+                  setCards((current) => [...current, proposed]);
+                  setProposed(null);
+                }}>{text.addProposed}</button>
+              </article>
+            ) : null}
+            <div className="row">
+              <button className="primary" type="button" onClick={() => void startLive()}>{text.liveStart}</button>
+              <button className="ghost" type="button" onClick={() => void stopLive()}>{text.stop}</button>
+            </div>
+            {liveFallback ? <button className="ghost" type="button" onClick={() => setScreen("capture")}>{text.fallbackCapture}</button> : null}
+            <button className="ghost" type="button" onClick={() => setScreen("quest")}>{text.quest}</button>
+          </section>
+        ) : null}
+
+        {screen === "map" ? (
+          <section>
+            <div className="split">
+              <CoastArt />
+              <div className="panel">
+                <h2>{text.map}</h2>
+                <ol>{confirmed.map((card) => <li key={card.id}>{localized(lang, card.label, card.labelFil)} · {place}</li>)}</ol>
+                {knowledgePack.syntheticObservations.map((item) => (
+                  <p className="chip" key={item.id}>{text.synthetic}: {lang === "fil" ? item.labelFil : item.label}</p>
+                ))}
+              </div>
+            </div>
+            {synthesis?.hypotheses.map((hypothesis) => (
+              <article className="card" key={hypothesis.title}>
+                <h3>{localized(lang, hypothesis.title, hypothesis.titleFil)}</h3>
+                <p>{localized(lang, hypothesis.summary, hypothesis.summaryFil)}</p>
+                <p><strong>{text.support}:</strong> {(lang === "fil" && hypothesis.supportingFil?.length ? hypothesis.supportingFil : hypothesis.supporting).join(" ")}</p>
+                <p><strong>{text.against}:</strong> {(lang === "fil" && hypothesis.contradictingFil?.length ? hypothesis.contradictingFil : hypothesis.contradicting).join(" ") || "—"}</p>
+                <p>
+                  {hypothesis.sourceIds.map((id) => {
+                    const source = knowledgePack.sources.find((item) => item.id === id);
+                    return source ? <a key={id} href={source.url} target="_blank" rel="noreferrer">{source.publisher}: {source.title}</a> : null;
+                  })}
+                </p>
+                {preview ? <p className="chip">{text.previewCard}</p> : null}
+              </article>
+            ))}
+            {synthesis ? <p className="panel">{localized(lang, synthesis.nextObservation, synthesis.nextObservationFil)}</p> : null}
+            <button className="primary" type="button" onClick={() => setScreen("restore")}>{text.restore}</button>
+          </section>
+        ) : null}
+
+        {screen === "restore" ? (
+          <section>
+            <SeaScene restored={Boolean(restorationId)} />
+            <div className="panel">
+              <h2>{text.restore}</h2>
+              <p>{text.drag}</p>
+              <div
+                className="dropzone"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={(event) => {
+                  const id = event.dataTransfer.getData("text/plain");
+                  setRestorationId(id);
+                  void persist({ restorationId: id });
+                }}
+              >
+                {text.dropHere}
+              </div>
+              <div className="actions">
+                {knowledgePack.restoration.map((action) => (
+                  <button
+                    key={action.id}
+                    className={restorationId === action.id ? "primary" : "ghost"}
+                    type="button"
+                    draggable
+                    onDragStart={(event) => event.dataTransfer.setData("text/plain", action.id)}
+                    onClick={() => { setRestorationId(action.id); void persist({ restorationId: action.id }); }}
+                  >
+                    {lang === "fil" ? action.titleFil : action.title} · {text[action.grade as "proven" | "promising" | "experimental"]}
+                  </button>
+                ))}
+              </div>
+              {restorationId ? <p>{knowledgePack.restoration.find((item) => item.id === restorationId)?.[lang === "fil" ? "whyFil" : "why"]}</p> : null}
+            </div>
+            <button className="primary" type="button" onClick={() => setScreen("report")}>{text.export}</button>
+          </section>
+        ) : null}
+
+        {screen === "report" ? (
+          <section className="panel">
+            <h2>{text.export}</h2>
+            <p>{text.privacy}</p>
+            {model ? <details><summary>{text.details}</summary><p>{model}</p></details> : null}
+            <div className="actions">
+              <button className="primary" type="button" onClick={exportCsv}>CSV</button>
+              <button className="ghost" type="button" onClick={exportJson}>JSON</button>
+              <button className="ghost" type="button" onClick={() => window.print()}>{text.print}</button>
+              <button className="ghost" type="button" onClick={() => void share()}>{text.share}</button>
+              <button className="ghost" type="button" onClick={() => void unshare()}>{text.unshare}</button>
+              <button className="ghost" type="button" onClick={() => {
+                setPreviousCards(confirmed);
+                setSample(false);
+                setFiles([]);
+                setScreen("safety");
+              }}>{text.revisit}</button>
+            </div>
+            {sample ? <p>{text.sampleShare}</p> : null}
+            {shareMsg ? <p>{shareMsg}</p> : null}
+            {confirmed.map((card) => (
+              <article className="card" key={card.id}>
+                <h3>{localized(lang, card.label, card.labelFil)}</h3>
+                <p>{localized(lang, card.description, card.descriptionFil)}</p>
+              </article>
+            ))}
+          </section>
+        ) : null}
+      </main>
 
       <nav className="nav no-print" aria-label="Quest">
         <button type="button" aria-current={screen === "home" ? "page" : undefined} onClick={() => setScreen("home")}>{text.home}</button>

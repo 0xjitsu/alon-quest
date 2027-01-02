@@ -53,6 +53,30 @@ export const copy = {
     privacy: "Observations stay on this device unless you choose to share. Media is sent to Google Gemini for analysis. Nothing is sent to an agency automatically.",
     share: "Share confirmed clues",
     synthetic: "SYNTHETIC training observation, not a real report",
+    sampleChip: "Sample media, not a field photograph",
+    otherPlace: "Other municipality",
+    correctLabel: "Correct the label",
+    jump: "Jump to",
+    recordVoice: "Record a voice note",
+    recordVideo: "Record a video",
+    stopRecord: "Stop recording",
+    needMedia: "Add a photo, a short video, or a voice note.",
+    queued: "Saved on this device. It will send when the connection returns.",
+    offline: "You are offline. The expedition is queued on this device.",
+    retry: "Send queued expedition",
+    captions: "Captions appear here.",
+    stop: "Stop",
+    fallbackCapture: "Use a photo and a voice note",
+    proposed: "Proposed card. Confirm it before it is saved.",
+    addProposed: "Add proposed card",
+    compare: "Compare with the earlier visit",
+    earlier: "Earlier visit",
+    later: "This visit",
+    sampleShare: "Sample expeditions stay on this device and are not shared.",
+    details: "Technical details",
+    skip: "Skip to the quest",
+    placeUnknown: "place not given",
+    dropHere: "Drop the action on the water",
   },
   fil: {
     studio: "Palaruan",
@@ -106,5 +130,66 @@ export const copy = {
     privacy: "Nasa device ang tala maliban kung pipiliin mong ibahagi. Ipinapadala ang media sa Google Gemini. Walang awtomatikong ulat sa ahensya.",
     share: "Ibahagi ang kumpirmadong palatandaan",
     synthetic: "SYNTHETIC na tala para sa pagsasanay, hindi totoong ulat",
+    sampleChip: "Sample na media, hindi larawan mula sa field",
+    otherPlace: "Ibang bayan",
+    correctLabel: "Itama ang pangalan",
+    jump: "Tumalon sa",
+    recordVoice: "Mag-record ng voice note",
+    recordVideo: "Mag-record ng video",
+    stopRecord: "Itigil ang recording",
+    needMedia: "Magdagdag ng larawan, maikling video, o voice note.",
+    queued: "Naka-save sa device. Ipapadala kapag bumalik ang koneksyon.",
+    offline: "Offline ka. Nakapila ang ekspedisyon sa device na ito.",
+    retry: "Ipadala ang nakapilang ekspedisyon",
+    captions: "Dito lalabas ang caption.",
+    stop: "Itigil",
+    fallbackCapture: "Gumamit ng larawan at voice note",
+    proposed: "Iminungkahing kard. Kumpirmahin bago i-save.",
+    addProposed: "Idagdag ang iminungkahing kard",
+    compare: "Ihambing sa naunang bisita",
+    earlier: "Naunang bisita",
+    later: "Bisitang ito",
+    sampleShare: "Nanatili sa device ang sample na ekspedisyon at hindi ibinabahagi.",
+    details: "Teknikal na detalye",
+    skip: "Lumaktaw sa quest",
+    placeUnknown: "walang ibinigay na lugar",
+    dropHere: "Ilagay ang kilos sa tubig",
   },
 } as const;
+
+export const categoryLabel = {
+  en: {
+    "marine animal": "marine animal",
+    seagrass: "seagrass",
+    coral: "coral",
+    mangrove: "mangrove",
+    water: "water",
+    litter: "litter",
+    "fishing gear": "fishing gear",
+    other: "other",
+  },
+  fil: {
+    "marine animal": "hayop-dagat",
+    seagrass: "damong-dagat",
+    coral: "coral",
+    mangrove: "bakawan",
+    water: "tubig",
+    litter: "basura",
+    "fishing gear": "gamit sa pangingisda",
+    other: "iba pa",
+  },
+} as const;
+
+export const confidenceLabel = {
+  en: { low: "low", medium: "medium", high: "high" },
+  fil: { low: "mababa", medium: "katamtaman", high: "mataas" },
+} as const;
+
+export const lifeLabel = {
+  en: { alive: "alive", dead: "dead", unknown: "unknown", "not applicable": "not applicable" },
+  fil: { alive: "buhay", dead: "patay", unknown: "hindi alam", "not applicable": "hindi naaangkop" },
+} as const;
+
+export function localized(lang: Lang, english: string, filipino?: string) {
+  return lang === "fil" && filipino ? filipino : english;
+}
