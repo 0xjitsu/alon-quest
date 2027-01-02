@@ -39,9 +39,9 @@ const valid = {
 describe("validation", () => {
   it("clamps boxes and timestamps and drops bad media indexes", () => {
     const clean = sanitizeExtraction(valid, 1, [10]);
-    expect(clean.observations[0].evidence[0].box).toEqual({ x: 0, y: 0.2, w: 1, h: 0.2 });
-    expect(clean.observations[0].evidence[0].startSec).toBe(0);
-    expect(clean.observations[0].evidence[0].endSec).toBe(10);
+    expect(clean.observations[0]?.evidence[0]?.box).toEqual({ x: 0, y: 0.2, w: 1, h: 0.2 });
+    expect(clean.observations[0]?.evidence[0]?.startSec).toBe(0);
+    expect(clean.observations[0]?.evidence[0]?.endSec).toBe(10);
     expect(clean.quest.evidence).toEqual([]);
   });
 

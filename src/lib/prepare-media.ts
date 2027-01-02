@@ -1,6 +1,6 @@
 import { MAX_VIDEO_SECONDS } from "./duration";
 
-const MAX_EDGE = 1600;
+const MAX_EDGE = 720;
 
 export function readMediaDuration(file: File): Promise<number | null> {
   if (!file.type.startsWith("video/") && !file.type.startsWith("audio/")) return Promise.resolve(null);
@@ -34,7 +34,7 @@ export async function preparePhoto(file: File): Promise<File> {
   }
   context.drawImage(bitmap, 0, 0, width, height);
   bitmap.close();
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.8));
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.58));
   if (!blob) return file;
   return new File([blob], file.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" });
 }
