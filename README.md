@@ -105,6 +105,8 @@ npm test
 npm run build
 ```
 
+The tests cover schema validation, citation filtering, rate limits, photo metadata stripping, and rejection of videos longer than 30 seconds.
+
 Tests cover schema validation, clamped evidence references, malformed model output, citation filtering, and daily rate limits.
 
 ## Third-party disclosure

@@ -37,6 +37,11 @@ export const observationSchema = z.object({
   seen: z.string().max(400).optional().default(""),
   said: z.string().max(400).optional().default(""),
   inferred: z.string().max(400).optional().default(""),
+  labelFil: z.string().max(120).optional().default(""),
+  descriptionFil: z.string().max(600).optional().default(""),
+  seenFil: z.string().max(400).optional().default(""),
+  saidFil: z.string().max(400).optional().default(""),
+  inferredFil: z.string().max(400).optional().default(""),
   evidence: z.array(evidenceRefSchema).max(6),
 });
 
@@ -45,6 +50,7 @@ export const questSchema = z.object({
   question: z.string().min(1).max(280),
   questionFil: z.string().max(280).optional().default(""),
   choices: z.array(z.string().min(1).max(160)).max(4).optional().default([]),
+  choicesFil: z.array(z.string().min(1).max(160)).max(4).optional().default([]),
   answerIndex: z.number().int().min(0).max(3).nullable().optional(),
   explanation: z.string().min(1).max(400),
   explanationFil: z.string().max(400).optional().default(""),
@@ -60,6 +66,7 @@ export const extractionSchema = z.object({
   observations: z.array(observationSchema).max(12),
   unknowns: z.array(z.string().max(240)).max(8),
   safetyFlags: z.array(z.string().max(160)).max(8),
+  safetyFlagsFil: z.array(z.string().max(160)).max(8).optional().default([]),
   quest: questSchema,
 });
 
@@ -70,6 +77,8 @@ export const hypothesisSchema = z.object({
   summaryFil: z.string().max(500).optional().default(""),
   supporting: z.array(z.string().max(240)).max(5),
   contradicting: z.array(z.string().max(240)).max(5),
+  supportingFil: z.array(z.string().max(240)).max(5).optional().default([]),
+  contradictingFil: z.array(z.string().max(240)).max(5).optional().default([]),
   sourceIds: z.array(z.string().max(60)).max(6),
 });
 
